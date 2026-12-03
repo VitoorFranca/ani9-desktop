@@ -20,6 +20,12 @@ navegador não faz:
   Mac, com o seu login. Ele pode ter mais de uma conversa ao mesmo tempo (a
   do assistente, chamado de qualquer tela, e a do Chat). Sem o Claude Code, o
   resto do app funciona igual.
+- **Ilha no notch** (com o Assistente ligado): fora do app, o Assistente
+  mora no notch do MacBook (num monitor sem notch, no alto, no meio da tela).
+  Com o mouse parado no notch, ela abre com as revisões de hoje, o Foco e o
+  próximo lembrete da Rotina; ⌘⇧Espaço ou "Ei, Ani" começam uma conversa por
+  voz; os lembretes descem por ela; um PDF ou imagem solto nela vai para o
+  Assistente ler.
 
 Os seus dados continuam onde sempre estiveram, na nuvem do ANI-9: o mesmo
 login, os mesmos baralhos no site e no celular. O app precisa de internet.

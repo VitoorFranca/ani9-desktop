@@ -1,4 +1,4 @@
-// Bundles main and the two preloads with esbuild (CommonJS for Electron), so
+// Bundles main and the three preloads with esbuild (CommonJS for Electron), so
 // the packaged app needs no node_modules, and copies the static pages.
 import { build } from "esbuild";
 import { cpSync, mkdirSync, rmSync } from "node:fs";
@@ -18,6 +18,7 @@ await Promise.all([
   // Sandboxed preloads: Chromium, not Node.
   build({ ...common, entryPoints: ["src/preload/index.ts"], outfile: "dist/preload.js", target: "chrome140" }),
   build({ ...common, entryPoints: ["src/preload/aviso.ts"], outfile: "dist/aviso-preload.js", target: "chrome140" }),
+  build({ ...common, entryPoints: ["src/preload/island.ts"], outfile: "dist/ilha-preload.js", target: "chrome140" }),
 ]);
 cpSync("static", "dist/static", { recursive: true });
 console.log("build pronto em dist/");

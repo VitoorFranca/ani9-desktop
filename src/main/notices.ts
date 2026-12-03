@@ -1,4 +1,5 @@
-// Notices (Rotina reminders, Foco, new version). First the macOS notification;
+// Notices (Rotina reminders, Foco, new version). While the island is up, they
+// come down from the notch (island.ts). Otherwise, first the macOS notification;
 // when macOS refuses it (it does for apps without an Apple signature), the
 // app's own panel in the corner of the screen, with the same "Abrir" and
 // "Feita". The panel floats over other apps and never takes the focus.
@@ -22,6 +23,8 @@ export function createNotifier(options: {
   html: string;
   onOpen: (notice: AppNotice) => void;
   onDone: (taskId: string) => void;
+  /** Shows the notice another way first (the island); false when it cannot. */
+  viaIsland?: (notice: AppNotice) => boolean;
 }) {
   // null: not tried yet in this run.
   let nativeWorks: boolean | null = Notification.isSupported() ? null : false;
@@ -137,6 +140,7 @@ export function createNotifier(options: {
 
   return {
     notify(notice: AppNotice) {
+      if (options.viaIsland?.(notice)) return;
       if (nativeWorks === false) showInPanel(notice);
       else showNative(notice);
     },

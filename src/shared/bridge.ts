@@ -61,6 +61,11 @@ export const assistantAttachmentsSchema = z
 export const voiceAudioSchema = z
   .instanceof(Float32Array)
   .refine((samples) => samples.length > 0 && samples.length <= 32_000, "áudio");
+/** A screen the island opens in the main window. */
+export const islandPathSchema = appPath;
+export const islandShapeSchema = z.enum(["closed", "active"]);
+export const islandNoticeActSchema = z.tuple([z.string().min(1).max(200), z.enum(["open", "done", "dismiss"])]);
+
 export const voiceSaySchema = z.tuple([
   z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   z.string().min(1).max(4000),

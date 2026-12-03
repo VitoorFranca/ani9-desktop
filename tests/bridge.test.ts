@@ -57,7 +57,29 @@ describe("contract", () => {
       voiceHush: "ani9:voice-hush",
       voiceWake: "ani9:voice-wake",
       voiceEvent: "ani9:voice-event",
+      voiceBusy: "ani9:voice-busy",
+      islandReady: "ani9:island-ready",
+      islandShape: "ani9:island-shape",
+      islandInteractive: "ani9:island-interactive",
+      islandTalking: "ani9:island-talking",
+      islandOpenApp: "ani9:island-open-app",
+      islandMicSettings: "ani9:island-mic-settings",
+      islandNoticeAct: "ani9:island-notice-act",
+      islandCommand: "ani9:island-command",
     });
+  });
+});
+
+describe("island", () => {
+  it("opens only screens of the app, and answers notices with what they offer", async () => {
+    const { islandPathSchema, islandShapeSchema, islandNoticeActSchema } = await import("../src/shared/bridge.js");
+    expect(islandPathSchema.safeParse("/chat?conversa=1").success).toBe(true);
+    expect(islandPathSchema.safeParse("//example.com").success).toBe(false);
+    expect(islandPathSchema.safeParse("https://example.com").success).toBe(false);
+    expect(islandShapeSchema.safeParse("active").success).toBe(true);
+    expect(islandShapeSchema.safeParse("huge").success).toBe(false);
+    expect(islandNoticeActSchema.safeParse(["ani9-tarefa-1", "done"]).success).toBe(true);
+    expect(islandNoticeActSchema.safeParse(["ani9-tarefa-1", "delete"]).success).toBe(false);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   Menu,
   app,
   dialog,
+  globalShortcut,
   ipcMain,
   nativeTheme,
   net,
@@ -25,6 +26,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   CHANNELS,
+  DEFAULT_CHANNEL,
   assistantAttachmentsSchema,
   assistantChannelSchema,
   assistantStartSchema,
@@ -35,8 +37,10 @@ import {
   noticeSchema,
   voiceAudioSchema,
   voiceSaySchema,
+  type VoiceEvent,
 } from "../shared/bridge.js";
 import { createAssistantHost, type AssistantHost } from "./assistant.js";
+import { createIsland, type Island } from "./island.js";
 import { createVoiceHost, type VoiceHost } from "./voice.js";
 import { buildMenu } from "./menu.js";
 import { appPathUrl, externalAction, isAppUrl, profileFolder, resolveAppUrl } from "./navigation.js";
@@ -45,6 +49,8 @@ import { RELEASES_URL, REPOSITORY, checkForUpdate, type Release } from "./update
 import { MIN_SIZE, sanitizeState } from "./windowState.js";
 
 const APP_NAME = "ANI-9";
+/** Calls the Assistente from any app: in the island, or in the window when the ANI-9 is in front. */
+const SUMMON_SHORTCUT = "CommandOrControl+Shift+Space";
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Permissions the ANI-9 page may use; notices go through the bridge, not web notifications. */
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen"]);
@@ -57,6 +63,7 @@ const files = {
   preload: join(here, "preload.js"),
   noticePreload: join(here, "aviso-preload.js"),
   noticeHtml: join(here, "static", "aviso.html"),
+  islandPreload: join(here, "ilha-preload.js"),
   offlineHtml: join(here, "static", "offline.html"),
 };
 
@@ -65,6 +72,12 @@ let quitting = false;
 let update: Release | null = null;
 /** The channels the page in the window handles itself (reset on every full page load). */
 let listening = new Set<string>();
+/** The Assistente in the notch (island.ts); null until the app starts, or where it is given up. */
+let island: Island | null = null;
+/** Which page (the window's or the island's) holds each conversation with the engine. */
+const channelPage = new Map<string, WebContents>();
+/** The page that uses the voice now: it alone sends audio and hears the answers. */
+let voicePage: WebContents | null = null;
 
 app.setName(APP_NAME);
 const folder = profileFolder(APP_NAME, process.env.ANI9_DESKTOP_URL, process.env.ANI9_DESKTOP_PROFILE);
@@ -131,6 +144,48 @@ function fromApp(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   return !!win && event.sender === win.webContents && !!frame && frame.parent === null && frame.origin === appOrigin;
 }
 
+/** The Assistente and its voice also answer the island, the ANI-9 page in the notch. */
+function fromPage(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  if (fromApp(event)) return true;
+  const frame = event.senderFrame;
+  return !!island?.owns(event.sender) && !!frame && frame.parent === null && frame.origin === appOrigin;
+}
+
+/** The ANI-9 pages that are up: the window's and the island's. */
+function pages(): WebContents[] {
+  return [win?.webContents, island?.contents()].filter(
+    (contents): contents is WebContents =>
+      !!contents && !contents.isDestroyed() && isAppUrl(contents.getURL(), appOrigin),
+  );
+}
+
+function sendVoice(contents: WebContents | null | undefined, event: VoiceEvent) {
+  if (contents && !contents.isDestroyed() && isAppUrl(contents.getURL(), appOrigin))
+    contents.send(CHANNELS.voiceEvent, event);
+}
+
+/** "Ei, Ani" is heard by the island while it is up; otherwise by the window's page. */
+const wakeHere = (contents: WebContents) => !island?.ready || island.owns(contents);
+
+/** Tells each page whether the voice is ready, and whether "Ei, Ani" is its to hear. */
+async function broadcastVoiceStatus() {
+  const status = await voice.status();
+  for (const page of pages()) sendVoice(page, { type: "status", status: { ...status, wakeHere: wakeHere(page) } });
+}
+
+/**
+ * ⌘⇧Espaço or "Ei, Ani" (with what was said after the name). With the ANI-9
+ * in front, the orb of the window answers; otherwise the island does. Without
+ * the island (an older site, an account without the Assistente), the window
+ * comes to the front, as before.
+ */
+function summon(text: string) {
+  const front = !!win && !win.isDestroyed() && win.isVisible() && win.isFocused();
+  if (!front && island?.ready) return island.summon(text);
+  if (!front) showWindow();
+  sendVoice(win?.webContents, { type: "wake", text });
+}
+
 function createWindow() {
   const state = sanitizeState(
     readState(),
@@ -187,8 +242,12 @@ function createWindow() {
   const contents = current.webContents;
   contents.on("did-navigate", () => {
     listening = new Set();
-    // A full page load forgets the conversation; the engine goes with it.
-    assistant?.stop();
+    // A full page load forgets the window's conversations; their engines go with them (the island's stay).
+    for (const [channel, page] of channelPage) {
+      if (page !== contents) continue;
+      channelPage.delete(channel);
+      assistant?.stop(channel);
+    }
   });
   contents.on("will-navigate", (event) => {
     if (isAppUrl(event.url, appOrigin)) return;
@@ -361,17 +420,19 @@ function listen() {
 
   // The Assistente: the page asks, the app runs the Claude Code installed here (see assistant.ts).
   ipcMain.handle(CHANNELS.assistantStatus, (event) =>
-    fromApp(event) ? assistant.status() : { state: "error", detail: "origem" },
+    fromPage(event) ? assistant.status() : { state: "error", detail: "origem" },
   );
   ipcMain.handle(CHANNELS.assistantGenerate, (event, payload: unknown) => {
-    if (!fromApp(event)) return { ok: false, error: "origem" };
+    if (!fromPage(event)) return { ok: false, error: "origem" };
     const request = generationSchema.safeParse(payload);
     return request.success ? assistant.generate(request.data) : { ok: false, error: "pedido inválido" };
   });
   ipcMain.handle(CHANNELS.assistantStart, (event, payload: unknown) => {
-    if (!fromApp(event)) return { ok: false, error: "origem" };
+    if (!fromPage(event)) return { ok: false, error: "origem" };
     const config = assistantStartSchema.safeParse(payload);
-    return config.success ? assistant.start(config.data) : { ok: false, error: "pedido inválido" };
+    if (!config.success) return { ok: false, error: "pedido inválido" };
+    channelPage.set(config.data.channel ?? DEFAULT_CHANNEL, event.sender);
+    return assistant.start(config.data);
   });
   // A channel only ever names one of the app's own engines; one that is not a valid name is ignored.
   const channelOf = (value: unknown): { ok: true; channel: string | undefined } | { ok: false } => {
@@ -380,28 +441,35 @@ function listen() {
     return parsed.success ? { ok: true, channel: parsed.data } : { ok: false };
   };
   ipcMain.on(CHANNELS.assistantSend, (event, payload: unknown, channel: unknown, files: unknown) => {
-    if (!fromApp(event)) return;
+    if (!fromPage(event)) return;
     const text = assistantTextSchema.safeParse(payload);
     const to = channelOf(channel);
     const attachments = assistantAttachmentsSchema.safeParse(files ?? []);
-    if (text.success && to.ok && attachments.success) assistant.send(text.data, to.channel, attachments.data);
+    if (!text.success || !to.ok || !attachments.success) return;
+    channelPage.set(to.channel ?? DEFAULT_CHANNEL, event.sender);
+    assistant.send(text.data, to.channel, attachments.data);
   });
   ipcMain.on(CHANNELS.assistantInterrupt, (event, channel: unknown) => {
     const to = channelOf(channel);
-    if (fromApp(event) && to.ok) assistant.interrupt(to.channel);
+    if (fromPage(event) && to.ok) assistant.interrupt(to.channel);
   });
   ipcMain.on(CHANNELS.assistantStop, (event, channel: unknown) => {
     const to = channelOf(channel);
-    if (fromApp(event) && to.ok) assistant.stop(to.channel);
+    if (fromPage(event) && to.ok) assistant.stop(to.channel);
   });
 
   // The Assistente's voice (voice.ts): the page sends what the microphone hears and plays what comes back.
-  ipcMain.handle(CHANNELS.voiceStatus, (event) =>
-    fromApp(event) ? voice.status() : { state: "error", detail: "origem" },
+  ipcMain.handle(CHANNELS.voiceStatus, async (event) =>
+    fromPage(event)
+      ? { ...(await voice.status()), wakeHere: wakeHere(event.sender) }
+      : { state: "error", detail: "origem" },
   );
-  ipcMain.handle(CHANNELS.voiceInstall, (event) => (fromApp(event) ? voice.install() : { ok: false, error: "origem" }));
+  ipcMain.handle(CHANNELS.voiceInstall, (event) =>
+    fromPage(event) ? voice.install() : { ok: false, error: "origem" },
+  );
   ipcMain.handle(CHANNELS.voiceListen, async (event) => {
-    if (!fromApp(event)) return { ok: false, error: "origem" };
+    if (!fromPage(event)) return { ok: false, error: "origem" };
+    voicePage = event.sender;
     // macOS asks the person once; after a no, only System Settings gives it back.
     if (process.platform === "darwin" && systemPreferences.getMediaAccessStatus("microphone") !== "granted") {
       const granted = await systemPreferences.askForMediaAccess("microphone").catch(() => false);
@@ -411,16 +479,33 @@ function listen() {
   });
   ipcMain.on(CHANNELS.voiceAudio, (event, payload: unknown) => {
     const samples = voiceAudioSchema.safeParse(payload);
-    if (fromApp(event) && samples.success) voice.audio(samples.data);
+    // Only the page that uses the voice now is heard: two microphones never mix.
+    if (fromPage(event) && event.sender === voicePage && samples.success) voice.audio(samples.data);
   });
-  ipcMain.on(CHANNELS.voiceStop, (event) => fromApp(event) && voice.stop());
-  ipcMain.on(CHANNELS.voiceCancel, (event) => fromApp(event) && voice.cancel());
+  const ownsVoice = (event: IpcMainEvent) => fromPage(event) && (event.sender === voicePage || voicePage === null);
+  ipcMain.on(CHANNELS.voiceStop, (event) => ownsVoice(event) && voice.stop());
+  ipcMain.on(CHANNELS.voiceCancel, (event) => ownsVoice(event) && voice.cancel());
   ipcMain.on(CHANNELS.voiceSay, (event, id: unknown, text: unknown) => {
     const said = voiceSaySchema.safeParse([id, text]);
-    if (fromApp(event) && said.success) voice.say(said.data[0], said.data[1]);
+    if (!fromPage(event) || !said.success) return;
+    voicePage = event.sender;
+    voice.say(said.data[0], said.data[1]);
   });
-  ipcMain.on(CHANNELS.voiceHush, (event) => fromApp(event) && voice.hush());
-  ipcMain.on(CHANNELS.voiceWake, (event, on: unknown) => fromApp(event) && voice.wake(on === true));
+  ipcMain.on(CHANNELS.voiceHush, (event) => ownsVoice(event) && voice.hush());
+  ipcMain.on(CHANNELS.voiceWake, (event, on: unknown) => {
+    if (!fromPage(event)) return;
+    if (on === true) {
+      // "Ei, Ani" belongs to one page (the island, while it is up).
+      if (!wakeHere(event.sender)) return;
+      voicePage = event.sender;
+      voice.wake(true);
+    } else if (event.sender === voicePage) voice.wake(false);
+  });
+  // A conversation took the microphone or gave it back: the other page's "Ei, Ani" waits meanwhile.
+  ipcMain.on(CHANNELS.voiceBusy, (event, on: unknown) => {
+    if (!fromPage(event)) return;
+    for (const page of pages()) if (page !== event.sender) sendVoice(page, { type: "busy", on: on === true });
+  });
 }
 
 function start() {
@@ -439,6 +524,8 @@ function start() {
     html: files.noticeHtml,
     onOpen: openNotice,
     onDone: finishTask,
+    // Notices come down from the notch while the island is up (DESIGN.md, 2026-12-02).
+    viaIsland: (notice) => island?.notify(notice) ?? false,
   });
   // An answer may take minutes (a whole module of a roadmap): the Mac does not sleep in the middle of one.
   let awake: number | null = null;
@@ -453,8 +540,9 @@ function start() {
       }
     },
     emit: (event) => {
-      const contents = win?.webContents;
-      // Only the ANI-9 page hears the conversation.
+      // Each conversation is heard only by the page that holds it (the window's or the island's).
+      const holder = channelPage.get(event.channel ?? DEFAULT_CHANNEL);
+      const contents = holder && !holder.isDestroyed() ? holder : win?.webContents;
       if (contents && !contents.isDestroyed() && isAppUrl(contents.getURL(), appOrigin))
         contents.send(CHANNELS.assistantEvent, event);
     },
@@ -466,17 +554,37 @@ function start() {
     // The models are the same for every profile of the app (installed, development): kept once.
     modelsDir: join(app.getPath("appData"), APP_NAME, "modelos-de-voz"),
     emit: (event) => {
-      // "Ei, Ani" from another app: the ANI-9 comes to the front to answer.
-      if (event.type === "wake") showWindow();
-      const contents = win?.webContents;
-      if (contents && !contents.isDestroyed() && isAppUrl(contents.getURL(), appOrigin))
-        contents.send(CHANNELS.voiceEvent, event);
+      // "Ei, Ani": the island answers, or the window when the ANI-9 is in front.
+      if (event.type === "wake") return summon(event.text);
+      if (event.type === "status") {
+        for (const page of pages())
+          sendVoice(page, { ...event, status: { ...event.status, wakeHere: wakeHere(page) } });
+        return;
+      }
+      sendVoice(voicePage && !voicePage.isDestroyed() ? voicePage : win?.webContents, event);
     },
   });
   guardSession();
   listen();
   refreshMenu();
   createWindow();
+
+  island = createIsland({
+    url: new URL("/ilha", appUrl).href,
+    appOrigin,
+    preload: files.islandPreload,
+    version,
+    onOpenApp: go,
+    onMicrophoneSettings: () =>
+      void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"),
+    onNoticeAct: (notice, action) => {
+      if (action === "open") openNotice(notice);
+      else if (notice.taskId) finishTask(notice.taskId);
+    },
+    onReadyChange: () => void broadcastVoiceStatus(),
+  });
+  // ⌘⇧Espaço, from any app. Another app may already have it: then only ⌘J (in the window) and "Ei, Ani" call.
+  if (!globalShortcut.register(SUMMON_SHORTCUT, () => summon(""))) console.warn("ANI-9: ⌘⇧Espaço já é de outro app.");
 
   setTimeout(() => void lookForUpdate(false), 15_000);
   setInterval(() => void lookForUpdate(false), DAY_MS);
@@ -485,6 +593,8 @@ function start() {
 app.on("before-quit", () => {
   quitting = true;
   void session.defaultSession.cookies.flushStore();
+  globalShortcut.unregisterAll();
+  island?.dispose();
   voice?.dispose();
   assistant?.dispose();
 });

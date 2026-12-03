@@ -28,6 +28,24 @@ export const CHANNELS = {
   voiceHush: "ani9:voice-hush",
   voiceWake: "ani9:voice-wake",
   voiceEvent: "ani9:voice-event",
+  /** A conversation by voice took the microphone (true) or gave it back (false). */
+  voiceBusy: "ani9:voice-busy",
+  /** The island tells the app it is up, and whether this account has the Assistente. */
+  islandReady: "ani9:island-ready",
+  /** The island grows out of the notch ("active") or is only the notch again ("closed"). */
+  islandShape: "ani9:island-shape",
+  /** The pointer is over the island (it takes clicks) or not (clicks go to the app behind). */
+  islandInteractive: "ani9:island-interactive",
+  /** A conversation by voice is on in the island (Esc ends it). */
+  islandTalking: "ani9:island-talking",
+  /** Opens a screen of the app in the main window. */
+  islandOpenApp: "ani9:island-open-app",
+  /** Opens the microphone settings of macOS. */
+  islandMicSettings: "ani9:island-mic-settings",
+  /** "Abrir" or "Feita" on a notice shown by the island. */
+  islandNoticeAct: "ani9:island-notice-act",
+  /** What the app asks of the island (see IslandCommand). */
+  islandCommand: "ani9:island-command",
 } as const;
 
 /** Models the page may ask for, as Claude Code names them ("default" = the plan's own default). */
@@ -135,6 +153,11 @@ export interface VoiceStatus {
   /** Size of the download, in bytes, when missing. */
   size?: number;
   detail?: string;
+  /**
+   * False when "Ei, Ani" is heard by another surface of the app (the island),
+   * so this page leaves the microphone alone (from 0.5.0).
+   */
+  wakeHere?: boolean;
 }
 
 /** Sample rate of the audio the page sends while the person speaks (mono, float). */
@@ -154,6 +177,8 @@ export type VoiceEvent =
   | { type: "said"; id: number }
   /** "Ei, Ani" was heard, with what was said after the name. */
   | { type: "wake"; text: string }
+  /** Another surface of the app took the microphone for a conversation (true) or gave it back (from 0.5.0). */
+  | { type: "busy"; on: boolean }
   | { type: "error"; message: string };
 
 /**
@@ -174,7 +199,43 @@ export interface Ani9Voice {
   hush(): void;
   /** Listens for "Ei, Ani" in the audio sent between utterances. */
   wake(on: boolean): void;
+  /** This page's conversation took the microphone or gave it back; the other surfaces hear of it. */
+  busy(on: boolean): void;
   onEvent(listener: (event: VoiceEvent) => void): () => void;
+}
+
+/** The notch of the screen the island is on, in points; null on a screen without one. */
+export interface IslandDisplay {
+  notch: { width: number; height: number } | null;
+  /** Height of the menu bar, in points. */
+  menuBar: number;
+}
+
+/** What the app asks of the island page. */
+export type IslandCommand =
+  /** ⌘⇧Espaço or "Ei, Ani" (with what was said after the name): a conversation starts, or ends if one is on. */
+  | { type: "summon"; text: string }
+  /** A notice (a Rotina reminder, the end of a Foco block, a new version) comes down from the notch. */
+  | { type: "notice"; notice: { tag: string; title: string; body?: string; done: boolean } }
+  /** Esc, while a conversation is on. */
+  | { type: "escape" }
+  /** The ANI-9 session ended: the island asks the person to sign in again. */
+  | { type: "expired" }
+  /** The screen the island is on. */
+  | { type: "display"; display: IslandDisplay };
+
+/** What the island page sees as `window.ani9Desktop.island` (only in the island's window, from 0.5.0). */
+export interface Ani9Island {
+  /** The page is up; `enabled`: this account has the Assistente (otherwise the island goes away). */
+  ready(enabled: boolean): void;
+  shape(shape: "closed" | "active"): void;
+  interactive(on: boolean): void;
+  talking(on: boolean): void;
+  /** Opens a screen of the app (a path inside it) in the main window. */
+  openApp(path: string): void;
+  openMicrophoneSettings(): void;
+  noticeAct(tag: string, action: "open" | "done" | "dismiss"): void;
+  onCommand(listener: (command: IslandCommand) => void): () => void;
 }
 
 export interface Notice {
@@ -204,7 +265,14 @@ export interface Ani9Desktop {
   assistant?: Ani9Assistant;
   /** The Assistente's voice. Absent in app versions before 0.4.0. */
   voice?: Ani9Voice;
+  /** Only in the island's window (from 0.5.0). */
+  island?: Ani9Island;
 }
+
+/** The bridge of the island's window: the Assistente and its voice, and the island itself. */
+export type Ani9IslandDesktop = Pick<Ani9Desktop, "bridge" | "version" | "assistant" | "voice"> & {
+  island: Ani9Island;
+};
 
 /** Text for the Dock: empty clears it, very large counts are shortened. */
 export function badgeText(count: number): string {
