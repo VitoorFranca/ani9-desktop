@@ -81,6 +81,9 @@ export interface AssistantStart {
   channel?: string | undefined;
 }
 
+/** How something the Assistente asked of this Mac itself ended (from 0.6.0). */
+export type LocalOutcome = "feito" | "recusado" | "sem-resposta" | "falhou";
+
 type AssistantEventBody =
   /** The engine is up: the tools it has, and whether it runs on the person's plan (not an API key). */
   | { type: "ready"; tools: string[]; subscription: boolean; model: string }
@@ -95,6 +98,13 @@ type AssistantEventBody =
   | { type: "done"; ok: boolean; error?: string }
   /** How much of the plan's limits is used (0 to 1), when Claude Code tells. */
   | { type: "usage"; status: string; fiveHour?: number; sevenDay?: number; resetsAt?: number }
+  /**
+   * A tool of this Mac's own (GitHub, through the `gh` signed in here) did
+   * something or was refused: the page keeps it in the conversation's record.
+   * With `note`, the tool had already answered "waiting for the person": the
+   * page tells the assistant what happened, as it does after a confirmation.
+   */
+  | { type: "local"; label: string; outcome: LocalOutcome; note?: string }
   /** The engine stopped (asked to, by itself, or after a long silence). */
   | { type: "closed"; reason: "stopped" | "exited" | "unsafe" | "failed" | "idle"; detail?: string };
 
@@ -129,6 +139,8 @@ export interface Ani9Assistant {
   channels?: true;
   /** Present from 0.4.0: `send` takes files (PDF, images). */
   attachments?: true;
+  /** Present from 0.6.0: tools of this Mac's own may be offered, and their doings come as "local" events. */
+  local?: true;
   /**
    * From 0.4.0: makes something apart from the conversation (a simulation's code) with the model
    * the person chose for it. No tools, no access to the account: text in, text out.

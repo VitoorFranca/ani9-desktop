@@ -25,7 +25,9 @@ describe("engine profile", () => {
     expect(value("--setting-sources")).toBe("");
     expect(args).toContain("--strict-mcp-config");
     expect(value("--mcp-config")).toBe("/tmp/f.json");
-    expect(value("--allowedTools")).toBe("mcp__ani9__*");
+    // Allowed without asking: the ANI-9's tools and the ones this app serves itself, nothing else.
+    const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--permission-mode"));
+    expect(allowed).toEqual(["mcp__ani9__*", "mcp__ani9_mac__*"]);
     expect(value("--permission-mode")).toBe("dontAsk");
     expect(args).toContain("--no-session-persistence");
     expect(value("--system-prompt")).toBe("Você é o tutor.");
@@ -54,6 +56,18 @@ describe("engine profile", () => {
     });
   });
 
+  it("adds this Mac's own tools only when the app offers them, each conversation with its own token", () => {
+    const local = { url: "http://127.0.0.1:50123/mcp", token: "c".repeat(48) };
+    const config = JSON.parse(toolsConfig("https://www.ani9.online", TOKEN, local));
+    expect(Object.keys(config.mcpServers)).toEqual(["ani9", "ani9_mac"]);
+    expect(config.mcpServers.ani9_mac).toEqual({
+      type: "http",
+      url: "http://127.0.0.1:50123/mcp",
+      headers: { Authorization: `Bearer ${local.token}` },
+    });
+    expect(Object.keys(JSON.parse(toolsConfig("https://www.ani9.online", TOKEN, null)).mcpServers)).toEqual(["ani9"]);
+  });
+
   it("gives the engine no API key and none of the app's environment", () => {
     const env = engineEnv({
       HOME: "/Users/x",
@@ -71,6 +85,9 @@ describe("engine profile", () => {
     expect(foreignTools(["mcp__ani9__roadmaps_listar"])).toEqual([]);
     expect(foreignTools(["mcp__ani9__x", "Bash"])).toEqual(["Bash"]);
     expect(foreignTools(["mcp__outro__x"])).toEqual(["mcp__outro__x"]);
+    // The app's own tools (GitHub) are its own; a server that only looks like them is not.
+    expect(foreignTools(["mcp__ani9__x", "mcp__ani9_mac__github_prs"])).toEqual([]);
+    expect(foreignTools(["mcp__ani9_macx__y", "mcp__ani9mac__y"])).toEqual(["mcp__ani9_macx__y", "mcp__ani9mac__y"]);
     expect(foreignTools(undefined)).toEqual(["?"]);
     expect(reportedTools(JSON.stringify({ type: "system", subtype: "init", tools: ["Bash"] }))).toEqual(["Bash"]);
     expect(reportedTools(JSON.stringify({ type: "system", subtype: "init" }))).toEqual(["?"]);

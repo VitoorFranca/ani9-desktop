@@ -26,6 +26,12 @@ navegador não faz:
   próximo lembrete da Rotina; ⌘⇧Espaço ou "Ei, Ani" começam uma conversa por
   voz; os lembretes descem por ela; um PDF ou imagem solto nela vai para o
   Assistente ler.
+- **GitHub pelo Assistente** (com o Assistente ligado e a
+  [`gh`](https://cli.github.com) instalada e logada no Mac): ele lista e lê
+  os pull requests dos repositórios que você permitir, diz o que cada um
+  muda, abre um pull request de uma branch que já existe e mergeia. Permitir
+  um repositório, abrir e mergear pedem o seu sim num aviso do próprio app,
+  um de cada vez. A lista fica no menu ANI-9 → Repositórios do Assistente.
 
 Os seus dados continuam onde sempre estiveram, na nuvem do ANI-9: o mesmo
 login, os mesmos baralhos no site e no celular. O app precisa de internet.
@@ -106,6 +112,7 @@ A janela abre o site do ANI-9. A página fala com o app só pela ponte
 | `assistant.start({ systemPrompt, token, model, channel? })` | abre a conversa do canal (até três; a mais parada cede a vez) |
 | `assistant.send(texto, canal?)`, `interrupt(canal?)`, `stop(canal?)` | fala, para a resposta, encerra (sem canal, `stop` encerra todas) |
 | `assistant.onEvent(fn)` | texto aos poucos, ferramenta chamada e respondida, fim do turno, uso; cada evento diz o canal |
+| `assistant.local` | `true` a partir da 0.6.0: o app pode oferecer ferramentas do próprio Mac (GitHub); o que elas fazem, ou o que você recusa, chega como evento `local`, para a página guardar na conversa |
 
 Um motor sem uso por vinte minutos é encerrado; a página o inicia de novo
 quando a conversa continua. Enquanto uma resposta está em andamento, o app
@@ -132,7 +139,19 @@ antes de usar. Assim, um site novo continua funcionando com um app antigo.
   o nome do canal (que só escolhe entre os motores do próprio app). Da chamada
   de uma ferramenta, a página fica sabendo o nome e se respondeu, nunca o que
   ela levou ou trouxe. O app nunca vê a credencial do Claude, e encerra a
-  conversa se o motor abrir com qualquer ferramenta que não seja do ANI-9.
+  conversa se o motor abrir com qualquer ferramenta que não seja do ANI-9 ou
+  do próprio app.
+- As ferramentas do GitHub são do próprio app: um servidor que escuta só
+  neste Mac (`127.0.0.1`), com um token por conversa, e recusa quem vem de
+  uma página de navegador. Elas rodam a `gh` que você instalou, sem shell e
+  fora de qualquer repositório, só para ler e escrever pull requests dos
+  repositórios da sua lista; o app nunca lê a credencial do GitHub. O sim é
+  um aviso do sistema preso à janela: a página e o modelo não conseguem
+  respondê-lo, Esc cancela e nenhum botão responde ao Return. Sem resposta
+  em 4 minutos, ou quando a conversa que o pediu acaba, o aviso some e nada
+  é feito. O merge só
+  acontece depois de o Assistente ter lido o pull request na conversa, e vai
+  preso ao commit que o aviso mostrou.
 - Fuses do Electron: o binário não roda como Node, ignora `NODE_OPTIONS` e
   `--inspect` e só carrega o app de dentro do `app.asar`.
 

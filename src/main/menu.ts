@@ -20,6 +20,9 @@ export interface MenuActions {
   openAtLogin: boolean;
   /** A newer release, when one was found. */
   update: { version: string } | null;
+  /** The GitHub repositories the person let the Assistente work on. */
+  assistantRepos: string[];
+  removeAssistantRepo: (repo: string) => void;
   go: (path: string) => void;
   back: () => void;
   forward: () => void;
@@ -49,6 +52,18 @@ export function menuTemplate(actions: MenuActions): MenuItemConstructorOptions[]
         click: (item) => actions.setOpenAtLogin(item.checked),
       },
       { label: "Configurações…", accelerator: "Cmd+,", click: () => actions.go("/settings") },
+      // Only for who let the Assistente into a repository: what it reaches, and the way out.
+      ...(actions.assistantRepos.length > 0
+        ? [
+            {
+              label: "Repositórios do Assistente",
+              submenu: actions.assistantRepos.map((repo): MenuItemConstructorOptions => ({
+                label: `Retirar ${repo}`,
+                click: () => actions.removeAssistantRepo(repo),
+              })),
+            },
+          ]
+        : []),
       { type: "separator" },
       { role: "services", label: "Serviços" },
       { type: "separator" },

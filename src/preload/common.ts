@@ -44,6 +44,7 @@ export const assistant: Ani9Assistant = {
   start: (config: AssistantStart) =>
     ipcRenderer.invoke(CHANNELS.assistantStart, config) as Promise<{ ok: boolean; error?: string }>,
   attachments: true,
+  local: true,
   generate: (request: GenerationRequest) =>
     ipcRenderer.invoke(CHANNELS.assistantGenerate, request) as Promise<{ ok: boolean; text?: string; error?: string }>,
   send: (text: string, channel?: string, attachments?: AssistantAttachment[]) =>

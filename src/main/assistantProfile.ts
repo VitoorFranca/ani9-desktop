@@ -16,14 +16,27 @@ import {
 export const TOOL_SERVER = "ani9";
 export const TOOL_PREFIX = `mcp__${TOOL_SERVER}__`;
 export const ASSISTANT_MCP_PATH = "/api/assistant/mcp";
+/** The tools of this Mac's own (localTools.ts), when there are any: `mcp__ani9_mac__<tool>`. */
+export const LOCAL_SERVER = "ani9_mac";
+export const LOCAL_PREFIX = `mcp__${LOCAL_SERVER}__`;
+const PREFIXES = [TOOL_PREFIX, LOCAL_PREFIX];
+/** A tool's own name, without the server it comes from. */
+const shortName = (tool: string) => {
+  const prefix = PREFIXES.find((entry) => tool.startsWith(entry));
+  return prefix ? tool.slice(prefix.length) : tool;
+};
 
 /** Where Claude Code's installers put it (an app opened from the Finder has no shell PATH). */
 export function claudeCandidates(home: string): string[] {
   return [`${home}/.local/bin/claude`, "/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
 }
 
-/** The tools file given to Claude Code: one server, the ANI-9 itself, with the conversation's token. */
-export function toolsConfig(appOrigin: string, token: string): string {
+/**
+ * The tools file given to Claude Code: the ANI-9 itself, with the
+ * conversation's token, and, when this Mac offers tools of its own, the app's
+ * server on the loopback address, with the token it made for this conversation.
+ */
+export function toolsConfig(appOrigin: string, token: string, local?: { url: string; token: string } | null): string {
   return JSON.stringify({
     mcpServers: {
       [TOOL_SERVER]: {
@@ -31,6 +44,9 @@ export function toolsConfig(appOrigin: string, token: string): string {
         url: new URL(ASSISTANT_MCP_PATH, appOrigin).href,
         headers: { Authorization: `Bearer ${token}` },
       },
+      ...(local
+        ? { [LOCAL_SERVER]: { type: "http", url: local.url, headers: { Authorization: `Bearer ${local.token}` } } }
+        : {}),
     },
   });
 }
@@ -39,7 +55,7 @@ export function toolsConfig(appOrigin: string, token: string): string {
  * Arguments of `claude` for one conversation. No tool of Claude Code's own
  * (no shell, files or web), none of the person's settings, skills, memory or
  * connectors, nothing kept on disk, and whatever is not allowed is refused
- * without asking.
+ * without asking. Allowed: the tools of the two servers of the tools file.
  */
 export function engineArgs(config: AssistantStart, toolsFile: string): string[] {
   const model = ASSISTANT_MODELS.includes(config.model) && config.model !== "default" ? ["--model", config.model] : [];
@@ -56,7 +72,7 @@ export function engineArgs(config: AssistantStart, toolsFile: string): string[] 
     "--mcp-config",
     toolsFile,
     "--allowedTools",
-    `${TOOL_PREFIX}*`,
+    ...PREFIXES.map((prefix) => `${prefix}*`),
     "--permission-mode",
     "dontAsk",
     "--no-session-persistence",
@@ -144,10 +160,15 @@ export function userLine(text: string, attachments: AssistantAttachment[] = []):
   return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
 }
 
-/** Tools the engine reports that are not the ANI-9's: with any of these, the conversation must not go on. */
+/**
+ * Tools the engine reports that are neither the ANI-9's nor this app's own:
+ * with any of these, the conversation must not go on.
+ */
 export function foreignTools(tools: unknown): string[] {
   if (!Array.isArray(tools)) return ["?"];
-  return tools.filter((tool): tool is string => typeof tool !== "string" || !tool.startsWith(TOOL_PREFIX)).map(String);
+  return tools
+    .filter((tool): tool is string => typeof tool !== "string" || !PREFIXES.some((prefix) => tool.startsWith(prefix)))
+    .map(String);
 }
 
 type Json = Record<string, unknown>;
@@ -179,7 +200,7 @@ export function readEngineLine(line: string): AssistantEvent[] {
     return [
       {
         type: "ready",
-        tools: tools.map((tool) => (tool.startsWith(TOOL_PREFIX) ? tool.slice(TOOL_PREFIX.length) : tool)),
+        tools: tools.map(shortName),
         subscription: message.apiKeySource === "none",
         model: String(message.model ?? ""),
       },
@@ -201,7 +222,7 @@ export function readEngineLine(line: string): AssistantEvent[] {
       else if (block?.type === "tool_use" && typeof block.name === "string")
         events.push({
           type: "tool",
-          name: block.name.startsWith(TOOL_PREFIX) ? block.name.slice(TOOL_PREFIX.length) : block.name,
+          name: shortName(block.name),
           ...(typeof block.id === "string" ? { id: block.id } : {}),
         });
     }

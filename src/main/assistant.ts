@@ -4,7 +4,8 @@
 // The page may hold a few conversations at once (the orb's and the chat's),
 // each on its own channel with its own engine. The host never sees the
 // Claude credentials (Claude Code reads its own from the Keychain) and has no
-// tutor text or domain rule of its own.
+// tutor text or domain rule of its own. When this Mac offers tools of its own
+// (localTools.ts), each conversation gets its own token to them.
 
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -43,6 +44,8 @@ interface Session {
   channel: string;
   child: ChildProcessWithoutNullStreams;
   toolsFile: string;
+  /** The token of this conversation to the tools of this Mac, when it has them. */
+  localToken: string | null;
   closing: Closing | null;
   lastActive: number;
   /** A message was sent and its turn has not ended. */
@@ -59,6 +62,11 @@ export function createAssistantHost(options: {
    * changes, so the app can keep the Mac from sleeping in the middle of one.
    */
   onAnswering?: (count: number) => void;
+  /** The tools of this Mac's own: opened for each conversation, closed with it. Null: none here. */
+  local?: {
+    open(channel: string): { url: string; token: string } | null;
+    close(token: string): void;
+  };
   now?: () => number;
 }) {
   const sessions = new Map<string, Session>();
@@ -149,10 +157,19 @@ export function createAssistantHost(options: {
     mkdirSync(cwd, { recursive: true });
     // The token goes in a file only this user reads, never in the command line.
     const toolsFile = join(options.dataDir, `ferramentas-${randomBytes(6).toString("hex")}.json`);
-    writeFileSync(toolsFile, toolsConfig(options.appOrigin, config.token), { mode: 0o600 });
+    const local = options.local?.open(channel) ?? null;
+    writeFileSync(toolsFile, toolsConfig(options.appOrigin, config.token, local), { mode: 0o600 });
 
     const child = spawn(path, engineArgs(config, toolsFile), { cwd, env: engineEnv(process.env) });
-    const session: Session = { channel, child, toolsFile, closing: null, lastActive: now(), answering: false };
+    const session: Session = {
+      channel,
+      child,
+      toolsFile,
+      localToken: local?.token ?? null,
+      closing: null,
+      lastActive: now(),
+      answering: false,
+    };
     sessions.set(channel, session);
     const current = () => sessions.get(channel) === session;
     const emit = (event: AssistantEvent) => options.emit({ ...event, channel });
@@ -190,6 +207,7 @@ export function createAssistantHost(options: {
     });
     child.on("exit", (code) => {
       rmSync(toolsFile, { force: true });
+      if (session.localToken) options.local?.close(session.localToken);
       setAnswering(session, false);
       if (!current()) return;
       sessions.delete(channel);
@@ -260,6 +278,7 @@ export function createAssistantHost(options: {
       for (const session of sessions.values()) {
         session.child.kill("SIGKILL");
         rmSync(session.toolsFile, { force: true });
+        if (session.localToken) options.local?.close(session.localToken);
       }
       sessions.clear();
     },

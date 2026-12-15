@@ -7,6 +7,8 @@ const actions = {
   devTools: false,
   openAtLogin: false,
   update: null,
+  assistantRepos: [] as string[],
+  removeAssistantRepo: vi.fn(),
   go: vi.fn(),
   back: vi.fn(),
   forward: vi.fn(),
@@ -44,5 +46,15 @@ describe("menu", () => {
       "Baixar a versão 0.2.0…",
     );
     expect(labels(menuTemplate(actions) as Item[])).not.toContain("Ferramentas de desenvolvimento");
+  });
+
+  it("lists the repositories the Assistente was let into, each with its way out, and nothing when there are none", () => {
+    const app = (template: Item[]) => template[0]!.submenu!;
+    expect(app(menuTemplate(actions) as Item[]).map((i) => i.label)).not.toContain("Repositórios do Assistente");
+    const withRepos = app(menuTemplate({ ...actions, assistantRepos: ["dona/app", "dona/site"] }) as Item[]);
+    const repos = withRepos.find((i) => i.label === "Repositórios do Assistente")!;
+    expect(repos.submenu!.map((i) => i.label)).toEqual(["Retirar dona/app", "Retirar dona/site"]);
+    repos.submenu![1]!.click!();
+    expect(actions.removeAssistantRepo).toHaveBeenCalledWith("dona/site");
   });
 });

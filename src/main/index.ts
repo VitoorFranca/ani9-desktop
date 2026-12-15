@@ -22,7 +22,9 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { accessSync, constants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   CHANNELS,
@@ -37,9 +39,12 @@ import {
   noticeSchema,
   voiceAudioSchema,
   voiceSaySchema,
+  type AssistantEvent,
   type VoiceEvent,
 } from "../shared/bridge.js";
 import { createAssistantHost, type AssistantHost } from "./assistant.js";
+import { createGithubTools, fileRepoStore, ghCandidates, ghEnv, type Answer, type RepoStore } from "./github.js";
+import { createLocalTools, type LocalTools } from "./localTools.js";
 import { createIsland, type Island } from "./island.js";
 import { createVoiceHost, type VoiceHost } from "./voice.js";
 import { buildMenu } from "./menu.js";
@@ -52,6 +57,8 @@ const APP_NAME = "ANI-9";
 /** Calls the Assistente from any app: in the island, or in the window when the ANI-9 is in front. */
 const SUMMON_SHORTCUT = "CommandOrControl+Shift+Space";
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long a question of the Assistente stays on the screen before it counts as not answered. */
+const CONFIRM_MS = 4 * 60_000;
 /** Permissions the ANI-9 page may use; notices go through the bridge, not web notifications. */
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen"]);
 
@@ -297,6 +304,8 @@ function refreshMenu() {
       devTools: !app.isPackaged,
       openAtLogin: app.getLoginItemSettings().openAtLogin,
       update,
+      assistantRepos: assistantRepos?.list() ?? [],
+      removeAssistantRepo: (repo) => assistantRepos?.remove(repo),
       go,
       back: () => win?.webContents.navigationHistory.goBack(),
       forward: () => win?.webContents.navigationHistory.goForward(),
@@ -313,6 +322,97 @@ function refreshMenu() {
 let notifier: ReturnType<typeof createNotifier>;
 let assistant: AssistantHost;
 let voice: VoiceHost;
+/** The tools of this Mac's own the Assistente may use (GitHub, through `gh`); null when they could not start. */
+let localTools: LocalTools | null = null;
+/** The GitHub repositories the person let the Assistente work on. */
+let assistantRepos: RepoStore | null = null;
+
+function assistantDir() {
+  return join(app.getPath("userData"), "assistente");
+}
+
+/** Each conversation is heard only by the page that holds it (the window's or the island's). */
+function emitAssistant(event: AssistantEvent) {
+  const holder = channelPage.get(event.channel ?? DEFAULT_CHANNEL);
+  const contents = holder && !holder.isDestroyed() ? holder : win?.webContents;
+  if (contents && !contents.isDestroyed() && isAppUrl(contents.getURL(), appOrigin))
+    contents.send(CHANNELS.assistantEvent, event);
+}
+
+function findGh(): string | null {
+  for (const path of ghCandidates(homedir())) {
+    try {
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch {
+      // Try the next place.
+    }
+  }
+  return null;
+}
+
+/** Runs the `gh` of this Mac, signed in by the person: no shell, outside any repository, with a time limit. */
+function runGh(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const path = findGh();
+  if (!path) return Promise.resolve({ code: 127, stdout: "", stderr: "a gh não está instalada neste Mac" });
+  const cwd = join(assistantDir(), "vazio");
+  mkdirSync(cwd, { recursive: true });
+  return new Promise((resolve) => {
+    execFile(
+      path,
+      args,
+      { cwd, env: ghEnv(process.env), timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (!error) return resolve({ code: 0, stdout, stderr });
+        const code = typeof error.code === "number" ? error.code : 1;
+        const why = error.killed
+          ? "a gh demorou demais para responder"
+          : error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+            ? "a resposta do GitHub é grande demais para ler de uma vez"
+            : "";
+        resolve({ code, stdout, stderr: stderr || why });
+      },
+    );
+  });
+}
+
+let asking = false;
+/**
+ * The person's yes to something the Assistente wants to do on GitHub: a
+ * notice of the system, opened by the app itself, which neither the model nor
+ * the page can answer. One at a time.
+ */
+async function askOnScreen(ask: { message: string; detail: string; yes: string }, ended: AbortSignal): Promise<Answer> {
+  if (asking) return "ocupado";
+  if (ended.aborted) return "sem-resposta";
+  asking = true;
+  // The question goes away when nobody answers in time, and when the conversation that asked is over
+  // (the page loaded again, the answer was stopped): a yes must never land where nothing records it.
+  const giveUp = AbortSignal.any([AbortSignal.timeout(CONFIRM_MS), ended]);
+  try {
+    // On the window: on macOS a notice without one cannot be taken back when nobody answers.
+    showWindow();
+    app.focus({ steal: true });
+    if (!win || win.isDestroyed()) return "sem-resposta";
+    const { response } = await dialog.showMessageBox(win, {
+      type: "question",
+      message: ask.message,
+      detail: ask.detail,
+      buttons: [ask.yes, "Cancelar"],
+      // Return and Esc both cancel: a yes is always a click on its own button.
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      signal: giveUp,
+    });
+    if (giveUp.aborted) return "sem-resposta";
+    return response === 0 ? "sim" : "nao";
+  } catch {
+    return "sem-resposta";
+  } finally {
+    asking = false;
+  }
+}
 
 async function lookForUpdate(asked: boolean) {
   try {
@@ -527,11 +627,28 @@ function start() {
     // Notices come down from the notch while the island is up (DESIGN.md, 2026-12-02).
     viaIsland: (notice) => island?.notify(notice) ?? false,
   });
+  // The Assistente on GitHub: only the repositories the person allowed, and no change without their yes on the screen.
+  assistantRepos = fileRepoStore(join(assistantDir(), "repositorios.json"), () => refreshMenu());
+  const tools = createLocalTools({
+    tools: createGithubTools({ run: runGh, repos: assistantRepos, confirm: askOnScreen }),
+    onAction: (channel, action) => emitAssistant({ type: "local", ...action, channel }),
+  });
+  void tools.listen().then(
+    () => {
+      localTools = tools;
+    },
+    () => console.warn("ANI-9: as ferramentas deste Mac não abriram."),
+  );
   // An answer may take minutes (a whole module of a roadmap): the Mac does not sleep in the middle of one.
   let awake: number | null = null;
   assistant = createAssistantHost({
     appOrigin,
-    dataDir: join(app.getPath("userData"), "assistente"),
+    dataDir: assistantDir(),
+    // Only on a Mac with the `gh`: without it these tools could do nothing.
+    local: {
+      open: (channel) => (localTools && findGh() ? localTools.open(channel) : null),
+      close: (token) => localTools?.close(token),
+    },
     onAnswering: (count) => {
       if (count > 0 && awake === null) awake = powerSaveBlocker.start("prevent-app-suspension");
       else if (count === 0 && awake !== null) {
@@ -539,13 +656,7 @@ function start() {
         awake = null;
       }
     },
-    emit: (event) => {
-      // Each conversation is heard only by the page that holds it (the window's or the island's).
-      const holder = channelPage.get(event.channel ?? DEFAULT_CHANNEL);
-      const contents = holder && !holder.isDestroyed() ? holder : win?.webContents;
-      if (contents && !contents.isDestroyed() && isAppUrl(contents.getURL(), appOrigin))
-        contents.send(CHANNELS.assistantEvent, event);
-    },
+    emit: emitAssistant,
   });
   voice = createVoiceHost({
     binary: app.isPackaged
@@ -597,6 +708,7 @@ app.on("before-quit", () => {
   island?.dispose();
   voice?.dispose();
   assistant?.dispose();
+  localTools?.dispose();
 });
 app.on("activate", () => showWindow());
 // The app stays open without windows (reminders); only ⌘Q quits.
