@@ -43,8 +43,11 @@ import {
   type VoiceEvent,
 } from "../shared/bridge.js";
 import { createAssistantHost, type AssistantHost } from "./assistant.js";
+import { claudeCandidates, engineEnv } from "./assistantProfile.js";
 import { createGithubTools, fileRepoStore, ghCandidates, ghEnv, type Answer, type RepoStore } from "./github.js";
 import { createLocalTools, type LocalTools } from "./localTools.js";
+import { createWriterTools } from "./writer.js";
+import { createWriter } from "./writerEngine.js";
 import { createIsland, type Island } from "./island.js";
 import { createVoiceHost, type VoiceHost } from "./voice.js";
 import { buildMenu } from "./menu.js";
@@ -326,6 +329,8 @@ let voice: VoiceHost;
 let localTools: LocalTools | null = null;
 /** The GitHub repositories the person let the Assistente work on. */
 let assistantRepos: RepoStore | null = null;
+/** What the Assistente is writing for a pull request, in folders that go away when the app quits. */
+let writer: { dispose(): void } | null = null;
 
 function assistantDir() {
   return join(app.getPath("userData"), "assistente");
@@ -339,8 +344,8 @@ function emitAssistant(event: AssistantEvent) {
     contents.send(CHANNELS.assistantEvent, event);
 }
 
-function findGh(): string | null {
-  for (const path of ghCandidates(homedir())) {
+function findProgram(candidates: string[]): string | null {
+  for (const path of candidates) {
     try {
       accessSync(path, constants.X_OK);
       return path;
@@ -351,14 +356,20 @@ function findGh(): string | null {
   return null;
 }
 
-/** Runs the `gh` of this Mac, signed in by the person: no shell, outside any repository, with a time limit. */
-function runGh(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+const findGh = () => findProgram(ghCandidates(homedir()));
+
+/**
+ * Runs the `gh` of this Mac, signed in by the person: no shell, outside any
+ * repository, with a time limit. `input` is the body of a request, read by
+ * `gh` from its input and never put on the command line.
+ */
+function runGh(args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
   const path = findGh();
   if (!path) return Promise.resolve({ code: 127, stdout: "", stderr: "a gh não está instalada neste Mac" });
   const cwd = join(assistantDir(), "vazio");
   mkdirSync(cwd, { recursive: true });
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       path,
       args,
       { cwd, env: ghEnv(process.env), timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
@@ -373,6 +384,35 @@ function runGh(args: string[]): Promise<{ code: number; stdout: string; stderr: 
         resolve({ code, stdout, stderr: stderr || why });
       },
     );
+    child.stdin?.on("error", () => {
+      // `gh` closed before reading: its exit tells the rest.
+    });
+    child.stdin?.end(input ?? "");
+  });
+}
+
+/** The same `gh`, for an answer that is not text: the copy of a repository the Assistente will write on. */
+function downloadGh(args: string[]): Promise<{ code: number; data: Buffer; stderr: string }> {
+  const path = findGh();
+  if (!path) return Promise.resolve({ code: 127, data: Buffer.alloc(0), stderr: "a gh não está instalada neste Mac" });
+  const cwd = join(assistantDir(), "vazio");
+  mkdirSync(cwd, { recursive: true });
+  return new Promise((resolve) => {
+    const child = execFile(
+      path,
+      args,
+      { cwd, env: ghEnv(process.env), timeout: 120_000, maxBuffer: 100 * 1024 * 1024, encoding: "buffer" },
+      (error, stdout, stderr) => {
+        const told = stderr.toString("utf8").slice(-2000);
+        if (!error) return resolve({ code: 0, data: stdout, stderr: told });
+        resolve({
+          code: typeof error.code === "number" ? error.code : 1,
+          data: Buffer.alloc(0),
+          stderr: told || (error.killed ? "a gh demorou demais para responder" : "o repositório é grande demais"),
+        });
+      },
+    );
+    child.stdin?.end();
   });
 }
 
@@ -629,8 +669,29 @@ function start() {
   });
   // The Assistente on GitHub: only the repositories the person allowed, and no change without their yes on the screen.
   assistantRepos = fileRepoStore(join(assistantDir(), "repositorios.json"), () => refreshMenu());
+  const github = { run: runGh, repos: assistantRepos, confirm: askOnScreen };
+  // What it writes is written by a second session of Claude Code, with tools for files only, on a copy in a
+  // folder of the app's; it reaches GitHub only with the person's yes, and never on the main branch.
+  let writingAwake: number | null = null;
+  const writing = createWriterTools({
+    ...github,
+    download: downloadGh,
+    write: createWriter({
+      find: () => findProgram(claudeCandidates(homedir())),
+      env: () => engineEnv(process.env),
+    }),
+    workDir: join(assistantDir(), "escritas"),
+    onWriting: (writing) => {
+      if (writing && writingAwake === null) writingAwake = powerSaveBlocker.start("prevent-app-suspension");
+      else if (!writing && writingAwake !== null) {
+        powerSaveBlocker.stop(writingAwake);
+        writingAwake = null;
+      }
+    },
+  });
+  writer = writing;
   const tools = createLocalTools({
-    tools: createGithubTools({ run: runGh, repos: assistantRepos, confirm: askOnScreen }),
+    tools: [...createGithubTools(github), ...writing.tools],
     onAction: (channel, action) => emitAssistant({ type: "local", ...action, channel }),
   });
   void tools.listen().then(
@@ -646,7 +707,7 @@ function start() {
     dataDir: assistantDir(),
     // Only on a Mac with the `gh`: without it these tools could do nothing.
     local: {
-      open: (channel) => (localTools && findGh() ? localTools.open(channel) : null),
+      open: (channel, model) => (localTools && findGh() ? localTools.open(channel, model) : null),
       close: (token) => localTools?.close(token),
     },
     onAnswering: (count) => {
@@ -709,6 +770,7 @@ app.on("before-quit", () => {
   voice?.dispose();
   assistant?.dispose();
   localTools?.dispose();
+  writer?.dispose();
 });
 app.on("activate", () => showWindow());
 // The app stays open without windows (reminders); only ⌘Q quits.

@@ -30,6 +30,8 @@ export interface LocalAction {
 export interface LocalToolContext {
   /** The conversation the call belongs to. */
   channel: string;
+  /** The model the person chose for this conversation, when it is not the default one. */
+  model?: string;
   /** What a tool keeps for the next calls of the same conversation. */
   memory: Map<string, string>;
   /** Aborted when the conversation ends: whatever still waits for the person is withdrawn. */
@@ -89,7 +91,10 @@ export function createLocalTools(options: {
     if (byName.has(tool.name)) throw new Error(`Ferramenta repetida: ${tool.name}`);
     byName.set(tool.name, tool);
   }
-  const conversations = new Map<string, { channel: string; memory: Map<string, string>; ended: AbortController }>();
+  const conversations = new Map<
+    string,
+    { channel: string; model?: string; memory: Map<string, string>; ended: AbortController }
+  >();
   let port = 0;
 
   const list = () =>
@@ -110,6 +115,7 @@ export function createLocalTools(options: {
     try {
       const output = await tool.run(input.data, {
         channel: conversation.channel,
+        ...(conversation.model ? { model: conversation.model } : {}),
         memory: conversation.memory,
         ended: conversation.ended.signal,
         // What ends after the conversation closed is still told: the page keeps the record.
@@ -188,10 +194,15 @@ export function createLocalTools(options: {
       });
     },
     /** Opens the tools for one conversation: where they are and the token that reaches them. */
-    open(channel: string): { url: string; token: string } | null {
+    open(channel: string, model?: string): { url: string; token: string } | null {
       if (!port) return null;
       const token = randomBytes(24).toString("hex");
-      conversations.set(token, { channel, memory: new Map(), ended: new AbortController() });
+      conversations.set(token, {
+        channel,
+        ...(model ? { model } : {}),
+        memory: new Map(),
+        ended: new AbortController(),
+      });
       return { url: `http://127.0.0.1:${port}${LOCAL_MCP_PATH}`, token };
     },
     close(token: string) {

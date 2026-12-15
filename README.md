@@ -32,6 +32,12 @@ navegador não faz:
   muda, abre um pull request de uma branch que já existe e mergeia. Permitir
   um repositório, abrir e mergear pedem o seu sim num aviso do próprio app,
   um de cada vez. A lista fica no menu ANI-9 → Repositórios do Assistente.
+- **Código escrito pelo Assistente.** Peça uma mudança na conversa: uma
+  segunda sessão do Claude escreve numa cópia do repositório, numa pasta do
+  app, só com ferramentas de arquivo (sem terminal, então nada é testado nem
+  executado no seu Mac). O Assistente lê o que mudou e conta a você; com o
+  seu sim no aviso, o app envia como uma branch nova, nunca a principal, e
+  abre o pull request. O que você não enviar some ao fechar o app.
 
 Os seus dados continuam onde sempre estiveram, na nuvem do ANI-9: o mesmo
 login, os mesmos baralhos no site e no celular. O app precisa de internet.
@@ -152,6 +158,17 @@ antes de usar. Assim, um site novo continua funcionando com um app antigo.
   é feito. O merge só
   acontece depois de o Assistente ter lido o pull request na conversa, e vai
   preso ao commit que o aviso mostrou.
+- O código que o Assistente escreve é escrito por outra sessão do Claude
+  Code, aberta numa pasta do app com ferramentas de arquivo e mais nada: sem
+  shell, sem git, sem web, sem conectores, sem as suas configurações nem as
+  que o repositório traz, e o que está fora da pasta é recusado. O app
+  confere o que a sessão diz ter ao abrir e a encerra se houver outra coisa.
+  A cópia do repositório vem pela `gh` e é aberta pelo próprio app (só
+  arquivos comuns, nunca um atalho, nada fora da pasta). Nenhum comando do
+  git roda sobre o que um modelo escreveu: o commit é montado pela API do
+  GitHub, só com o que o Assistente leu, numa branch que nunca é a principal
+  e nunca à força. Mudanças em `.github/`, `.claude/`, `.husky/`, `.vscode/`,
+  `.devcontainer/`, `.mcp.json` e `.gitmodules` não são enviadas.
 - Fuses do Electron: o binário não roda como Node, ignora `NODE_OPTIONS` e
   `--inspect` e só carrega o app de dentro do `app.asar`.
 

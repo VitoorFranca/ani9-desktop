@@ -13,6 +13,7 @@ import { accessSync, constants, mkdirSync, rmSync, writeFileSync } from "node:fs
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  ASSISTANT_MODELS,
   DEFAULT_CHANNEL,
   MAX_CHANNELS,
   type AssistantAttachment,
@@ -64,7 +65,7 @@ export function createAssistantHost(options: {
   onAnswering?: (count: number) => void;
   /** The tools of this Mac's own: opened for each conversation, closed with it. Null: none here. */
   local?: {
-    open(channel: string): { url: string; token: string } | null;
+    open(channel: string, model?: string): { url: string; token: string } | null;
     close(token: string): void;
   };
   now?: () => number;
@@ -157,7 +158,9 @@ export function createAssistantHost(options: {
     mkdirSync(cwd, { recursive: true });
     // The token goes in a file only this user reads, never in the command line.
     const toolsFile = join(options.dataDir, `ferramentas-${randomBytes(6).toString("hex")}.json`);
-    const local = options.local?.open(channel) ?? null;
+    // The model the person chose goes along: what these tools write is written with the same one.
+    const model = ASSISTANT_MODELS.includes(config.model) && config.model !== "default" ? config.model : undefined;
+    const local = options.local?.open(channel, model) ?? null;
     writeFileSync(toolsFile, toolsConfig(options.appOrigin, config.token, local), { mode: 0o600 });
 
     const child = spawn(path, engineArgs(config, toolsFile), { cwd, env: engineEnv(process.env) });

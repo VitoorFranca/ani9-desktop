@@ -25,6 +25,13 @@ const tools = createLocalTools({
       },
     }),
     defineLocalTool({
+      name: "modelo",
+      description: "Diz o modelo da conversa.",
+      kind: "read",
+      input: {},
+      run: async (_input, context) => context.model ?? "o padrão",
+    }),
+    defineLocalTool({
       name: "esperar",
       description: "Diz se a conversa acabou enquanto esperava.",
       kind: "read",
@@ -131,6 +138,7 @@ describe("the tools of this Mac's own", () => {
     expect(listed.result.tools.map((tool) => tool.name)).toEqual([
       "eco",
       "contar",
+      "modelo",
       "esperar",
       "fazer",
       "recusar",
@@ -139,7 +147,7 @@ describe("the tools of this Mac's own", () => {
     const eco = listed.result.tools[0]!;
     expect(eco.inputSchema).toMatchObject({ type: "object", required: ["texto"], additionalProperties: false });
     expect(eco.annotations.readOnlyHint).toBe(true);
-    expect(listed.result.tools[3]!.annotations.readOnlyHint).toBe(false);
+    expect(listed.result.tools.find((tool) => tool.name === "fazer")!.annotations.readOnlyHint).toBe(false);
     const unknown = (await (await post({ jsonrpc: "2.0", id: 3, method: "resources/list" })).json()) as {
       error: { code: number };
     };
@@ -170,6 +178,11 @@ describe("the tools of this Mac's own", () => {
     expect((await call("contar", {}, orb.token)).text).toBe("orb:1");
     await call("fazer", {}, orb.token);
     expect(actions.at(-1)).toEqual({ channel: "orb", action: { label: "Feito aqui", outcome: "feito" } });
+  });
+
+  it("tells a tool the model the person chose for the conversation", async () => {
+    expect((await call("modelo")).text).toBe("o padrão");
+    expect((await call("modelo", {}, tools.open("ilha", "opus")!.token)).text).toBe("opus");
   });
 
   it("refuses a conversation that ended, and tells whatever still waited in it", async () => {
