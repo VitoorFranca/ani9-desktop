@@ -1,6 +1,6 @@
 // ANI-9 for macOS: the ANI-9 web app in its own window, plus what a browser
 // tab cannot do — notices with the window closed, the number on the Dock,
-// native menus, links opening in the browser and a new-version notice. The
+// native menus, links opening in the browser and its own updates. The
 // interface comes from the web, so each web deploy reaches the app on the
 // next load; there is no domain logic here.
 
@@ -13,6 +13,7 @@ import {
   ipcMain,
   nativeTheme,
   net,
+  powerMonitor,
   powerSaveBlocker,
   screen,
   session,
@@ -22,8 +23,9 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { accessSync, constants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { statfs } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -53,7 +55,16 @@ import { createVoiceHost, type VoiceHost } from "./voice.js";
 import { buildMenu } from "./menu.js";
 import { appPathUrl, externalAction, isAppUrl, profileFolder, resolveAppUrl } from "./navigation.js";
 import { createNotifier, type AppNotice } from "./notices.js";
-import { RELEASES_URL, REPOSITORY, checkForUpdate, type Release } from "./updates.js";
+import {
+  createUpdater,
+  noteStart,
+  ownBundle,
+  type Manual,
+  type Outcome,
+  type UpdateState,
+  type Updater,
+} from "./selfUpdate.js";
+import { GITHUB_FEED, REPOSITORY, testFeed } from "./updates.js";
 import { MIN_SIZE, sanitizeState } from "./windowState.js";
 
 const APP_NAME = "ANI-9";
@@ -77,9 +88,26 @@ const files = {
   offlineHtml: join(here, "static", "offline.html"),
 };
 
+/** Empty in every build but a test one, which names a feed of releases on this Mac (build.mjs). */
+declare const __ANI9_UPDATE_FEED__: string;
+const builtInFeed = testFeed(__ANI9_UPDATE_FEED__);
+/** Where the releases of the app are read from: GitHub. */
+const feed = builtInFeed ?? GITHUB_FEED;
+
 let win: BrowserWindow | null = null;
 let quitting = false;
-let update: Release | null = null;
+/** The app replacing itself with a newer release (selfUpdate.ts); null until the app starts. */
+let updater: Updater | null = null;
+/** What the swap started by the previous run came to. */
+let swapOutcome: Outcome = null;
+/** The person asked for updates and has not been answered yet. */
+let askedForUpdate = false;
+/** What the menu and the notices last said about the update. */
+let toldUpdate = "none";
+/** The app is quitting to come back in the new version. */
+let reopenUpdated = false;
+/** The Mac is shutting down: no swap now. */
+let shuttingDown = false;
 /** The channels the page in the window handles itself (reset on every full page load). */
 let listening = new Set<string>();
 /** The Assistente in the notch (island.ts); null until the app starts, or where it is given up. */
@@ -93,9 +121,15 @@ app.setName(APP_NAME);
 const folder = profileFolder(APP_NAME, process.env.ANI9_DESKTOP_URL, process.env.ANI9_DESKTOP_PROFILE);
 if (folder !== APP_NAME) app.setPath("userData", join(app.getPath("appData"), folder));
 
+function updateDir() {
+  return join(app.getPath("userData"), "atualizacao");
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // Before anything else: the script of a swap is waiting to hear that this version opened.
+  if (app.isPackaged) swapOutcome = noteStart(updateDir(), version);
   app.on("second-instance", () => showWindow());
   void app.whenReady().then(start);
 }
@@ -306,17 +340,21 @@ function refreshMenu() {
       appName: APP_NAME,
       devTools: !app.isPackaged,
       openAtLogin: app.getLoginItemSettings().openAtLogin,
-      update,
+      update: menuUpdate(),
       assistantRepos: assistantRepos?.list() ?? [],
       removeAssistantRepo: (repo) => assistantRepos?.remove(repo),
       go,
       back: () => win?.webContents.navigationHistory.goBack(),
       forward: () => win?.webContents.navigationHistory.goForward(),
       checkForUpdates: () => void lookForUpdate(true),
-      downloadUpdate: () => update && void shell.openExternal(update.url),
+      downloadUpdate: () => {
+        const state = updater?.state();
+        if (state && state.step !== "none") void shell.openExternal(state.release.url);
+      },
+      restartToUpdate: () => void offerRestart(),
       setOpenAtLogin,
       openWebsite: () => void shell.openExternal(appUrl.href),
-      openReleases: () => void shell.openExternal(RELEASES_URL),
+      openReleases: () => void shell.openExternal(feed.pages),
       openSource: () => void shell.openExternal(`https://github.com/${REPOSITORY}`),
     }),
   );
@@ -454,54 +492,189 @@ async function askOnScreen(ask: { message: string; detail: string; yes: string }
   }
 }
 
-async function lookForUpdate(asked: boolean) {
+/** A program of the system the update needs (ditto, plutil, codesign), without a shell. */
+function runSystem(program: string, args: string[]): Promise<{ code: number; stdout: string }> {
+  return new Promise((resolve) => {
+    execFile(program, args, { timeout: 5 * 60_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+      resolve({ code: !error ? 0 : typeof error.code === "number" ? error.code : 1, stdout });
+    });
+  });
+}
+
+function canWrite(path: string): boolean {
   try {
-    const found = await checkForUpdate(version, (url, init) => net.fetch(url, init));
-    if (!found) {
-      if (asked) {
-        await dialog.showMessageBox({
-          type: "info",
-          message: "Você já tem a versão mais nova.",
-          detail: `${APP_NAME} ${version}`,
-        });
-      }
-      return;
-    }
-    const isNew = update?.version !== found.version;
-    update = found;
-    refreshMenu();
-    if (asked) {
-      const { response } = await dialog.showMessageBox({
-        type: "info",
-        message: `A versão ${found.version} está disponível.`,
-        detail: `Você usa a ${version}. O app não se atualiza sozinho: baixe a versão nova e arraste para Aplicativos, substituindo a atual.`,
-        buttons: ["Baixar", "Agora não"],
-        defaultId: 0,
-        cancelId: 1,
-      });
-      if (response === 0) void shell.openExternal(found.url);
-    } else if (isNew) {
-      notifier.notify({
-        tag: "atualizacao",
-        title: `Versão ${found.version} do app disponível`,
-        body: "Abra para baixar. O app não se atualiza sozinho.",
-        link: found.url,
-      });
-    }
+    accessSync(path, constants.W_OK);
+    return true;
   } catch {
-    if (asked) {
-      await dialog.showMessageBox({
-        type: "warning",
-        message: "Não deu para procurar atualizações agora.",
-        detail: "Confira a conexão e tente de novo.",
+    return false;
+  }
+}
+
+function menuUpdate() {
+  const state = updater?.state();
+  return state && state.step !== "none" ? { version: state.release.version, step: state.step } : null;
+}
+
+/** Why a newer version is left for the person to download, in their words. */
+const WHY_MANUAL: Record<Manual, string> = {
+  desenvolvimento: "Em modo de desenvolvimento o app não se atualiza.",
+  lugar: "O app só se atualiza sozinho quando está na pasta Aplicativos: arraste o ANI-9 para lá e abra de novo.",
+  permissao: "O app não tem permissão para mudar a pasta onde está instalado.",
+  release: "Esta versão ainda é baixada à mão.",
+  espaco: "Falta espaço no disco para o app se atualizar sozinho.",
+  rede: "Não deu para baixar agora. O app tenta de novo sozinho.",
+  falhas: "O app tentou se atualizar sozinho e não conseguiu.",
+};
+
+/** Says where the update stands: in a notice of the system to who asked, in a notice of the app otherwise. */
+async function tellUpdate(state: UpdateState) {
+  if (state.step === "none") return;
+  const found = state.release.version;
+  if (state.step === "downloading") {
+    if (askedForUpdate) {
+      void dialog.showMessageBox({
+        type: "info",
+        message: `A versão ${found} está disponível.`,
+        detail: `Você usa a ${version}. O ANI-9 já está baixando e avisa quando ela estiver pronta.`,
       });
     }
+    return;
+  }
+  const asked = askedForUpdate;
+  askedForUpdate = false;
+  if (state.step === "ready") {
+    // A test build may be told to restart by itself, to try the swap without a person.
+    if (builtInFeed && process.env.ANI9_UPDATE_TEST_RESTART === "1") return restartToUpdate();
+    if (asked) return offerRestart();
+    notifier.notify({
+      tag: "atualizacao",
+      title: `Versão ${found} pronta`,
+      body: "Reinicie o ANI-9 para atualizar. Se preferir, ela entra sozinha quando você sair do app.",
+      restart: true,
+    });
+    return;
+  }
+  if (asked) {
+    const { response } = await dialog.showMessageBox({
+      type: "info",
+      message: `A versão ${found} está disponível.`,
+      detail: [
+        `Você usa a ${version}.`,
+        WHY_MANUAL[state.why],
+        state.detail ?? "",
+        state.why === "rede"
+          ? "Se preferir, baixe a versão nova e arraste para Aplicativos, substituindo a atual."
+          : "Baixe a versão nova e arraste para Aplicativos, substituindo a atual.",
+      ]
+        .filter(Boolean)
+        .join(" "),
+      buttons: ["Baixar", "Agora não"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) void shell.openExternal(state.release.url);
+    // A download that only failed for now is tried again tomorrow, without a word.
+  } else if (state.why !== "rede") {
+    notifier.notify({
+      tag: "atualizacao",
+      title: `Versão ${found} do app disponível`,
+      body: `Abra para baixar. ${WHY_MANUAL[state.why]}`,
+      link: state.release.url,
+    });
+  }
+}
+
+function onUpdateChange(state: UpdateState) {
+  const now = state.step === "none" ? "none" : `${state.step} ${state.release.version}`;
+  const changed = now !== toldUpdate;
+  toldUpdate = now;
+  if (changed) {
+    refreshMenu();
+    void tellUpdate(state);
+  }
+  // The Dock shows the download the person asked for.
+  if (win && !win.isDestroyed()) {
+    const size = state.step === "downloading" ? state.release.bundle?.size : undefined;
+    win.setProgressBar(askedForUpdate && state.step === "downloading" && size ? state.received / size : -1);
+  }
+}
+
+async function lookForUpdate(byPerson: boolean) {
+  if (!updater) return;
+  if (byPerson) askedForUpdate = true;
+  const before = toldUpdate;
+  let state: UpdateState;
+  try {
+    state = await updater.check(byPerson);
+  } catch {
+    if (!byPerson) return;
+    askedForUpdate = false;
+    await dialog.showMessageBox({
+      type: "warning",
+      message: "Não deu para procurar atualizações agora.",
+      detail: "Confira a conexão e tente de novo.",
+    });
+    return;
+  }
+  // The check itself may already have answered (a download started, a version got ready).
+  if (!byPerson || !askedForUpdate) return;
+  if (state.step === "none") {
+    askedForUpdate = false;
+    await dialog.showMessageBox({
+      type: "info",
+      message: "Você já tem a versão mais nova.",
+      detail: `${APP_NAME} ${version}`,
+    });
+  } else if (toldUpdate === before) await tellUpdate(state);
+}
+
+/** The version that is ready goes in when the app closes; here the person chooses to close and reopen now. */
+async function offerRestart() {
+  const state = updater?.state();
+  if (state?.step !== "ready") return;
+  const { response } = await dialog.showMessageBox({
+    type: "info",
+    message: `A versão ${state.release.version} está pronta.`,
+    detail: `Você usa a ${version}. O ANI-9 fecha e abre de novo já atualizado. Se preferir, ela entra sozinha quando você sair do app.`,
+    buttons: ["Reiniciar agora", "Depois"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response === 0) restartToUpdate();
+}
+
+function restartToUpdate() {
+  if (updater?.state().step !== "ready") return;
+  reopenUpdated = true;
+  // A quit something held back is not a restart any more: the next ⌘Q only quits.
+  setTimeout(() => (reopenUpdated = false), 10_000);
+  app.quit();
+}
+
+/** What the swap started by the previous run came to, told once the app is up. */
+function tellSwap(outcome: Outcome) {
+  if (!outcome) return;
+  if ("updated" in outcome) {
+    notifier.notify({
+      tag: "atualizacao",
+      title: "ANI-9 atualizado",
+      body: `Agora na versão ${outcome.updated}. Abra para ver o que mudou.`,
+      link: `${feed.pages}tag/v${outcome.updated}`,
+    });
+  } else {
+    notifier.notify({
+      tag: "atualizacao",
+      title: `Não deu para atualizar para a ${outcome.failed}`,
+      body: "O app continua na versão anterior. Abra para baixar a nova.",
+      link: `${feed.pages}tag/v${outcome.failed}`,
+    });
   }
 }
 
 function openNotice(notice: AppNotice) {
+  if (notice.restart) return void offerRestart();
   if (notice.link) {
-    if (notice.link.startsWith(`${RELEASES_URL}/`)) void shell.openExternal(notice.link);
+    if (notice.link.startsWith(feed.pages)) void shell.openExternal(notice.link);
     return;
   }
   go(notice.url ?? "/");
@@ -758,7 +931,41 @@ function start() {
   // ⌘⇧Espaço, from any app. Another app may already have it: then only ⌘J (in the window) and "Ei, Ani" call.
   if (!globalShortcut.register(SUMMON_SHORTCUT, () => summon(""))) console.warn("ANI-9: ⌘⇧Espaço já é de outro app.");
 
-  setTimeout(() => void lookForUpdate(false), 15_000);
+  updater = createUpdater({
+    current: version,
+    place: ownBundle(process.execPath, app.isPackaged, canWrite),
+    dir: updateDir(),
+    feed,
+    system: process.getSystemVersion(),
+    fetch: async (url, init) => {
+      const response = await net.fetch(url, init);
+      return {
+        ok: response.ok,
+        status: response.status,
+        json: () => response.json(),
+        text: () => response.text(),
+        body: response.body as unknown as AsyncIterable<Uint8Array> | null,
+      };
+    },
+    run: runSystem,
+    freeBytes: async (dir) => {
+      const disk = await statfs(dir);
+      return disk.bavail * disk.bsize;
+    },
+    launch: (program, args) => spawn(program, args, { detached: true, stdio: "ignore", cwd: "/" }).unref(),
+    pid: process.pid,
+    env: process.env,
+    onChange: onUpdateChange,
+  });
+  powerMonitor.on("shutdown", () => {
+    shuttingDown = true;
+  });
+  const current = updater;
+  setTimeout(() => {
+    tellSwap(swapOutcome);
+    // A version prepared in an earlier run is offered again before a new one is looked for.
+    void current.resume(swapOutcome).then(() => lookForUpdate(false));
+  }, 15_000);
   setInterval(() => void lookForUpdate(false), DAY_MS);
 }
 
@@ -771,6 +978,10 @@ app.on("before-quit", () => {
   assistant?.dispose();
   localTools?.dispose();
   writer?.dispose();
+});
+// A version that is ready goes in now that the app is closing, unless the Mac is shutting down.
+app.on("will-quit", () => {
+  if (!shuttingDown) updater?.apply(reopenUpdated);
 });
 app.on("activate", () => showWindow());
 // The app stays open without windows (reminders); only ⌘Q quits.

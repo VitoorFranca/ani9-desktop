@@ -18,8 +18,8 @@ export interface MenuActions {
   appName: string;
   devTools: boolean;
   openAtLogin: boolean;
-  /** A newer release, when one was found. */
-  update: { version: string } | null;
+  /** A newer release, when one was found: being downloaded, ready to swap in, or left for the person to download. */
+  update: { version: string; step: "manual" | "downloading" | "ready" } | null;
   /** The GitHub repositories the person let the Assistente work on. */
   assistantRepos: string[];
   removeAssistantRepo: (repo: string) => void;
@@ -28,10 +28,20 @@ export interface MenuActions {
   forward: () => void;
   checkForUpdates: () => void;
   downloadUpdate: () => void;
+  restartToUpdate: () => void;
   setOpenAtLogin: (on: boolean) => void;
   openWebsite: () => void;
   openReleases: () => void;
   openSource: () => void;
+}
+
+function updateItem(actions: MenuActions): MenuItemConstructorOptions[] {
+  const update = actions.update;
+  if (!update) return [];
+  if (update.step === "ready")
+    return [{ label: `Reiniciar para atualizar para a ${update.version}`, click: actions.restartToUpdate }];
+  if (update.step === "downloading") return [{ label: `Baixando a versão ${update.version}…`, enabled: false }];
+  return [{ label: `Baixar a versão ${update.version}…`, click: actions.downloadUpdate }];
 }
 
 export function menuTemplate(actions: MenuActions): MenuItemConstructorOptions[] {
@@ -41,9 +51,7 @@ export function menuTemplate(actions: MenuActions): MenuItemConstructorOptions[]
       { role: "about", label: `Sobre o ${actions.appName}` },
       { type: "separator" },
       { label: "Procurar atualizações…", click: actions.checkForUpdates },
-      ...(actions.update
-        ? [{ label: `Baixar a versão ${actions.update.version}…`, click: actions.downloadUpdate }]
-        : []),
+      ...updateItem(actions),
       { type: "separator" },
       {
         label: "Abrir ao iniciar sessão",

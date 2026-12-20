@@ -11,6 +11,8 @@ import { addNotice, removeNotice } from "./noticeList.js";
 export interface AppNotice extends Notice {
   /** A page outside the app opened by "Abrir" (only the app itself sets it, e.g. a new version). */
   link?: string;
+  /** "Abrir" offers to restart into the version that is ready (only the app itself sets it). */
+  restart?: true;
 }
 
 export const PANEL_CHANNELS = { list: "aviso:list", act: "aviso:act", height: "aviso:height" } as const;

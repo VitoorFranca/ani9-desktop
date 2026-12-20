@@ -14,7 +14,8 @@ navegador não faz:
   ⌘1–⌘8 para as áreas principais, ⌘, para Configurações.
 - **Links para fora** (fontes dos roadmaps, links nos cartões) abrem no
   navegador padrão.
-- **Aviso de versão nova** uma vez por dia (o app não se atualiza sozinho).
+- **Atualização automática**: o app baixa a versão nova sozinho e troca ao
+  ser fechado, ou na hora, em "Reiniciar agora".
 - **Assistente** (nas contas em que ele está ligado): o assistente e tutor do
   ANI-9 usa o [Claude Code](https://claude.com/claude-code) instalado no seu
   Mac, com o seu login. Ele pode ter mais de uma conversa ao mesmo tempo (a
@@ -66,10 +67,23 @@ sozinho, marque **ANI-9 → Abrir ao iniciar sessão**.
 
 ## Atualizar
 
-O app avisa quando sai uma versão nova (e em **ANI-9 → Procurar
-atualizações…**). Baixe o `.dmg` novo e arraste para Aplicativos,
-substituindo o antigo. Como o app não tem assinatura da Apple, o macOS pode
-pedir de novo a permissão de notificações depois de atualizar.
+Da versão 0.7.0 em diante o app se atualiza sozinho. Uma vez por dia (e em
+**ANI-9 → Procurar atualizações…**) ele procura a versão mais nova, baixa em
+segundo plano, confere o arquivo e avisa "Versão X pronta". A troca acontece
+quando você sai do app (⌘Q), ou na hora, em **ANI-9 → Reiniciar para
+atualizar**. O app nunca se reinicia sozinho. No reinício na hora, se a versão
+nova não abrir em um minuto, a anterior volta sozinha. Na troca ao sair não
+há essa volta: se o app não abrir depois dela, baixe o `.dmg` de novo.
+
+Quem tem uma versão anterior à 0.7.0 baixa o `.dmg` uma última vez e arrasta
+para Aplicativos, substituindo o antigo.
+
+O app só se atualiza sozinho quando está numa pasta sua, como Aplicativos.
+Aberto direto da imagem de disco ou da pasta de downloads, ou sem espaço no
+disco, ele só avisa que há versão nova e dá o link para baixar.
+
+Como o app não tem assinatura da Apple, o macOS pode pedir de novo o
+microfone e as notificações depois de cada atualização.
 
 A maior parte das novidades nem precisa disso: a interface vem do site.
 
@@ -87,7 +101,7 @@ pnpm test            # regras de navegação, ponte, versões, janela, menu
 pnpm check           # TypeScript
 pnpm start           # abre o app contra https://www.ani9.online
 ANI9_DESKTOP_URL=http://127.0.0.1:4320 pnpm start   # contra o app web local
-pnpm package         # release/ANI-9-<versão>-macos-arm64.dmg (assinatura ad-hoc)
+pnpm package         # release/ANI-9-<versão>-macos-arm64.dmg e .zip (assinatura ad-hoc)
 ```
 
 `ANI9_DESKTOP_URL` aceita https, ou http só neste computador.
@@ -169,6 +183,16 @@ antes de usar. Assim, um site novo continua funcionando com um app antigo.
   GitHub, só com o que o Assistente leu, numa branch que nunca é a principal
   e nunca à força. Mudanças em `.github/`, `.claude/`, `.husky/`, `.vscode/`,
   `.devcontainer/`, `.mcp.json` e `.gitmodules` não são enviadas.
+- A atualização automática só baixa de um lugar: as releases deste
+  repositório, por HTTPS, no endereço exato do arquivo
+  `ANI-9-<versão>-macos-arm64.zip` da release mais nova. Antes de trocar, o
+  app confere o SHA-256 do arquivo com o publicado na mesma release e, no
+  pacote aberto, que é o mesmo app (mesmo identificador), que a versão é a
+  da release e maior que a atual, e que a assinatura do pacote está íntegra.
+  A troca é feita por um script do sistema depois que o app fecha, sem senha
+  de administrador. Sem assinatura da Apple, o que garante a origem é o
+  próprio repositório: quem publica uma release aqui decide o que roda no
+  seu Mac, como já era com o `.dmg` baixado à mão.
 - Fuses do Electron: o binário não roda como Node, ignora `NODE_OPTIONS` e
   `--inspect` e só carrega o app de dentro do `app.asar`.
 
@@ -178,8 +202,12 @@ antes de usar. Assim, um site novo continua funcionando com um app antigo.
 2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 O workflow [`release.yml`](.github/workflows/release.yml) testa, empacota e
-publica a release com o `.dmg` e o SHA-256. Com os segredos de uma conta
-Apple Developer (veja o workflow), o app sai assinado e notarizado.
+publica a release com o `.dmg` (para instalar à mão), o `.zip` (o que um app
+instalado baixa para se atualizar) e o SHA-256 de cada um. Antes de publicar,
+ele abre o `.zip` como um app instalado faria e abre o app que está dentro: uma
+versão que não abre não é publicada. Os apps instalados veem a release nova em
+até um dia. Com os segredos de uma conta Apple
+Developer (veja o workflow), o app sai assinado e notarizado.
 
 ## Licença
 

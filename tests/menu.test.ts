@@ -14,13 +14,21 @@ const actions = {
   forward: vi.fn(),
   checkForUpdates: vi.fn(),
   downloadUpdate: vi.fn(),
+  restartToUpdate: vi.fn(),
   setOpenAtLogin: vi.fn(),
   openWebsite: vi.fn(),
   openReleases: vi.fn(),
   openSource: vi.fn(),
 };
 
-type Item = { label?: string; role?: string; accelerator?: string; submenu?: Item[]; click?: () => void };
+type Item = {
+  label?: string;
+  role?: string;
+  accelerator?: string;
+  enabled?: boolean;
+  submenu?: Item[];
+  click?: () => void;
+};
 
 describe("menu", () => {
   it("has the edit roles copy and paste need, in Portuguese", () => {
@@ -42,10 +50,24 @@ describe("menu", () => {
   it("offers the download only when a newer version exists, and dev tools only in development", () => {
     const labels = (template: Item[]) => template.flatMap((m) => (m.submenu ?? []).map((i) => i.label ?? i.role));
     expect(labels(menuTemplate(actions) as Item[])).not.toContain("Baixar a versão 0.2.0…");
-    expect(labels(menuTemplate({ ...actions, update: { version: "0.2.0" } }) as Item[])).toContain(
+    expect(labels(menuTemplate({ ...actions, update: { version: "0.2.0", step: "manual" } }) as Item[])).toContain(
       "Baixar a versão 0.2.0…",
     );
     expect(labels(menuTemplate(actions) as Item[])).not.toContain("Ferramentas de desenvolvimento");
+  });
+
+  it("says where the update stands: being downloaded (nothing to click), then ready to restart into", () => {
+    const item = (step: "downloading" | "ready") =>
+      (menuTemplate({ ...actions, update: { version: "0.2.0", step } }) as Item[])[0]!.submenu!.find((i) =>
+        i.label?.includes("0.2.0"),
+      )!;
+    expect(item("downloading")).toMatchObject({ label: "Baixando a versão 0.2.0…", enabled: false });
+    expect(item("downloading").click).toBeUndefined();
+    const ready = item("ready");
+    expect(ready.label).toBe("Reiniciar para atualizar para a 0.2.0");
+    ready.click!();
+    expect(actions.restartToUpdate).toHaveBeenCalledTimes(1);
+    expect(actions.downloadUpdate).not.toHaveBeenCalled();
   });
 
   it("lists the repositories the Assistente was let into, each with its way out, and nothing when there are none", () => {

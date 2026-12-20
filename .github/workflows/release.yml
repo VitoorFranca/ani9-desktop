@@ -3,7 +3,9 @@ name: Release
 # Builds ANI-9.app for macOS (Apple Silicon) and publishes it.
 #
 #   tag vX.Y.Z      tests, packages and creates the GitHub release vX.Y.Z with
-#                   ANI-9-X.Y.Z-macos-arm64.dmg and its SHA-256
+#                   ANI-9-X.Y.Z-macos-arm64.dmg (to install by hand) and
+#                   ANI-9-X.Y.Z-macos-arm64.zip (what an installed app downloads
+#                   to update itself), each with its SHA-256
 #   Run workflow    the same build, kept only as an artifact of the run
 #
 # The tag must match "version" in package.json.
@@ -96,10 +98,41 @@ jobs:
         run: |
           pnpm package
           dmg="ANI-9-${{ steps.version.outputs.version }}-macos-arm64.dmg"
-          mv "release/$dmg" "$dmg"
-          shasum -a 256 "$dmg" > "$dmg.sha256"
-          cat "$dmg.sha256"
+          zip="ANI-9-${{ steps.version.outputs.version }}-macos-arm64.zip"
+          for file in "$dmg" "$zip"; do
+            mv "release/$file" "$file"
+            shasum -a 256 "$file" > "$file.sha256"
+            cat "$file.sha256"
+          done
+          # What an installed app will do with the .zip: open it and check the app inside.
+          check="$RUNNER_TEMP/conferir"
+          mkdir "$check"
+          ditto -x -k "$zip" "$check"
+          test "$(ls "$check")" = "ANI-9.app"
+          codesign --verify --deep --strict "$check/ANI-9.app"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$check/ANI-9.app/Contents/Info.plist")" = "${{ steps.version.outputs.version }}"
+          # And it opens. A swap made when the person quits has nobody to undo it,
+          # so an app that does not start must never be published.
+          profile="$HOME/Library/Application Support/ANI-9 Dev release"
+          rm -rf "$profile"
+          ANI9_DESKTOP_URL=https://www.ani9.online ANI9_DESKTOP_PROFILE=release \
+            "$check/ANI-9.app/Contents/MacOS/ANI-9" > "$RUNNER_TEMP/abrir.log" 2>&1 &
+          opened=$!
+          for _ in $(seq 1 60); do
+            if [ -f "$profile/atualizacao/abriu" ]; then break; fi
+            sleep 1
+          done
+          kill "$opened" 2>/dev/null || true
+          wait "$opened" 2>/dev/null || true
+          if [ ! -f "$profile/atualizacao/abriu" ]; then
+            cat "$RUNNER_TEMP/abrir.log"
+            echo "::error::O app empacotado não abriu."
+            exit 1
+          fi
+          test "$(cat "$profile/atualizacao/abriu")" = "${{ steps.version.outputs.version }}"
+          rm -rf "$check" "$profile"
           echo "DMG=$dmg" >> "$GITHUB_ENV"
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
 
       - name: Guardar como artefato
         uses: actions/upload-artifact@v4
@@ -108,6 +141,8 @@ jobs:
           path: |
             ${{ env.DMG }}
             ${{ env.DMG }}.sha256
+            ${{ env.ZIP }}
+            ${{ env.ZIP }}.sha256
           retention-days: 14
 
       - name: Publicar a release
@@ -121,8 +156,9 @@ jobs:
             install=$(printf '%s\n\n%s' "$install" \
               "Esta versão não tem assinatura da Apple. Na primeira vez, abra o ANI-9, feche o aviso e clique em **Abrir Mesmo Assim** em Ajustes do Sistema → Privacidade e Segurança (ou rode \`xattr -dr com.apple.quarantine /Applications/ANI-9.app\`).")
           fi
-          notes=$(printf '%s\n\n%s\n\n%s' "## Instalar" "$install" "Confira o arquivo com \`shasum -a 256 -c $DMG.sha256\`.")
-          gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" \
+          update="Quem já usa o ANI-9 0.7.0 ou mais novo não precisa baixar nada: o app se atualiza sozinho (o \`.zip\` é o que ele baixa)."
+          notes=$(printf '%s\n\n%s\n\n%s\n\n%s' "## Instalar" "$install" "$update" "Confira o arquivo com \`shasum -a 256 -c $DMG.sha256\`.")
+          gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" "$ZIP" "$ZIP.sha256" \
             --title "ANI-9 $GITHUB_REF_NAME" --notes "$notes" --generate-notes --verify-tag
 
       - name: Limpar o keychain

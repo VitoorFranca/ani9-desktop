@@ -1,7 +1,9 @@
-// Builds release/ANI-9-<versão>-macos-arm64.dmg (and the .app inside release/).
+// Builds release/ANI-9-<versão>-macos-arm64.dmg, for a person to install, and
+// release/ANI-9-<versão>-macos-arm64.zip, the same app for the app itself to
+// download when it updates (src/main/selfUpdate.ts). The .app stays in release/.
 // Signing:
 //   default            ad-hoc signature: macOS asks to confirm the first time,
-//                      notifications go to the app's own panel, no auto-update
+//                      notifications go to the app's own panel
 //   SIGN_IDENTITY=...  Developer ID + hardened runtime
 //   + APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID  notarized and stapled
 import { FuseV1Options, FuseVersion, flipFuses } from "@electron/fuses";
@@ -96,4 +98,11 @@ execFileSync(
   },
 );
 rmSync(stage, { recursive: true, force: true });
-console.log(`pronto (${identity ? `Developer ID${notarize ? ", notarizado" : ""}` : "ad-hoc"}):\n${app}\n${dmg}`);
+
+// The app alone, as `ditto` packs it (links and signature kept): what an installed app downloads.
+const zip = join("release", `${APP_NAME}-${version}-macos-arm64.zip`);
+rmSync(zip, { force: true });
+execFileSync("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, zip], { stdio: "inherit" });
+console.log(
+  `pronto (${identity ? `Developer ID${notarize ? ", notarizado" : ""}` : "ad-hoc"}):\n${app}\n${dmg}\n${zip}`,
+);
